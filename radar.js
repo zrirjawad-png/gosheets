@@ -7,6 +7,10 @@ const TELEGRAM_CHAT = (process.env.TELEGRAM_CHAT_ID || '').trim();
 const SERPER_KEY = (process.env.SERPER_API_KEY || '').trim();
 const CONSULTATION_LINK = (process.env.BOOKING_LINK || 'https://your-sheets-site.com').trim();
 
+// Prevents flooding your phone on the very first run; adjust up/down anytime
+const MAX_ALERTS_PER_RUN = 15;
+const AI_PACE_MS = 4000;
+
 const MEMORY_FILE = './seen.json';
 let seenIds = fs.existsSync(MEMORY_FILE)
   ? JSON.parse(fs.readFileSync(MEMORY_FILE, 'utf8'))
@@ -15,71 +19,27 @@ let seenIds = fs.existsSync(MEMORY_FILE)
 function markAsSeen(id) {
   if (!seenIds.includes(id)) {
     seenIds.push(id);
-    if (seenIds.length > 3000) seenIds.shift();
+    if (seenIds.length > 5000) seenIds.shift();
     fs.writeFileSync(MEMORY_FILE, JSON.stringify(seenIds));
   }
 }
 
 const sleep = (ms) => new Promise((res) => setTimeout(res, ms));
 
-async function fetchWithTimeout(url, options = {}, ms = 18000) {
+async function fetchWithTimeout(url, options = {}, ms = 15000) {
   const controller = new AbortController();
   const timer = setTimeout(() => controller.abort(), ms);
   try {
     const res = await fetch(url, { ...options, signal: controller.signal });
+    if (!res.ok) throw new Error(`HTTP ${res.status}`);
     return await res.json();
   } finally {
     clearTimeout(timer);
   }
 }
 
-const ALLOWED_DOMAINS_REGEX =
-  /(reddit\.com|support\.google\.com|stackoverflow\.com|facebook\.com|fb\.com|x\.com|twitter\.com)/i;
-
-const JUNK_URL_PATH_REGEX = /(\/search\?|\/tag\/|\/tags\/|\/directory\/)/i;
-
-const SHEETS_ROOT_REGEX =
-  /\b(google\s*sheets?|apps\s*script|spreadsheet|importrange|arrayformula|vlookup|xlookup|query\(|google\s*workspace|looker\s*studio)\b/i;
-
-const HARD_SPAM_REGEX =
-  /\[for hire\]|for hire:|i will build|i will automate|my portfolio|dm me for rates|check out my template|free template download|youtube\.com\/watch|udemy\.com|coursera\.org|fiverr\.com|upwork\.com\/freelancers|🚀|🔥|✅|📲/i;
-
-// Skips Reddit threads older than 24h or with > 5 replies even when searching a 7-day index window
-async function checkRedditFreshness(url) {
-  if (!/reddit\.com\/r\/[^/]+\/comments\//i.test(url)) {
-    return { fresh: true, comments: null, ageHours: null, fullText: '' };
-  }
-  try {
-    const cleanUrl = url.split('?')[0].replace(/\/$/, '') + '.json';
-    const data = await fetchWithTimeout(
-      cleanUrl,
-      { headers: { 'User-Agent': 'Mozilla/5.0 (compatible; LeadRadar/1.0)' } },
-      10000
-    );
-    const post = data?.[0]?.data?.children?.[0]?.data;
-    if (!post) return { fresh: true, comments: null, ageHours: null, fullText: '' };
-
-    const ageHours = Math.round((Date.now() / 1000 - post.created_utc) / 3600);
-    const comments = post.num_comments ?? 0;
-
-    if (ageHours > 24 || comments > 5) {
-      return { fresh: false, comments, ageHours, fullText: '' };
-    }
-    return {
-      fresh: true,
-      comments,
-      ageHours,
-      fullText: `${post.title || ''} — ${(post.selftext || '').slice(0, 800)}`
-    };
-  } catch {
-    return { fresh: true, comments: null, ageHours: null, fullText: '' };
-  }
-}
-
-function detectLanguageFlag(langCode) {
-  const map = { EN: 'EN 🇬🇧', FR: 'FR 🇫🇷', ES: 'ES 🇪🇸', DE: 'DE 🇩🇪' };
-  return map[langCode] || 'EN 🇬🇧';
-}
+// Only blocks obvious freelancer self-promotion ads
+const HARD_SPAM_REGEX = /\[for hire\]|for hire:|i will build your|dm me for rates|fiverr\.com/i;
 
 async function getAvailableGeminiModels() {
   try {
@@ -109,7 +69,7 @@ async function getAvailableGeminiModels() {
       allModels.length > 0
         ? allModels.slice(0, 4)
         : ['gemini-3.5-flash-lite', 'gemini-3.1-flash-lite'];
-    console.log(`🤖 Active Stable AI Pool: ${selected.join(', ')}`);
+    console.log(`🤖 Active AI Pool: ${selected.join(', ')}`);
     return selected;
   } catch {
     return ['gemini-3.5-flash-lite', 'gemini-3.1-flash-lite'];
@@ -118,6 +78,7 @@ async function getAvailableGeminiModels() {
 
 let callCounter = 0;
 let sentCount = 0;
+let quotaExhausted = false;
 
 async function sendTelegram(text) {
   try {
@@ -136,67 +97,33 @@ async function sendTelegram(text) {
     );
     if (!data.ok) {
       console.error('❌ Telegram Error:', data.description);
+      return false;
     } else {
       sentCount++;
-      console.log(`✅ Fresh Qualified Google Sheets Lead #${sentCount} sent to Telegram!`);
+      console.log(`✅ Lead #${sentCount} sent to Telegram!`);
+      return true;
     }
   } catch (err) {
     console.error('❌ Telegram Timeout/Error:', err.message);
+    return false;
   }
 }
 
-async function evaluateAndAlert(candidate, modelsList) {
-  const combinedText = `${candidate.text} ${candidate.url}`;
-
-  if (!ALLOWED_DOMAINS_REGEX.test(candidate.url) || JUNK_URL_PATH_REGEX.test(candidate.url)) {
-    return { status: 'PROCESSED', usedAi: false };
-  }
-
-  if (HARD_SPAM_REGEX.test(candidate.text)) {
-    console.log(`🛑 Blocked Freelancer Ad/Tutorial: ${candidate.text.slice(0, 50)}...`);
-    return { status: 'PROCESSED', usedAi: false };
-  }
-
-  if (!SHEETS_ROOT_REGEX.test(combinedText)) {
-    return { status: 'PROCESSED', usedAi: false };
-  }
-
-  const freshness = await checkRedditFreshness(candidate.url);
-  if (!freshness.fresh) {
-    console.log(
-      `⏳ Skipped Stale/Answered Post (${freshness.ageHours}h old, ${freshness.comments} replies): ${candidate.url}`
-    );
-    return { status: 'PROCESSED', usedAi: false };
-  }
-
-  const postBody = freshness.fullText || candidate.text;
+// Optional AI helper: writes a quick Arabic summary + reply.
+// If Gemini is busy or out of quota, returns null so the lead STILL gets sent!
+async function draftAiReply(candidate, modelsList) {
+  if (quotaExhausted || !GEMINI_KEY) return null;
 
   const prompt = `
-  You are a B2B Lead Qualifier for a Google Sheets Consultation & Custom Automation Studio (${CONSULTATION_LINK}).
-  Analyze this post:
-  Source: ${candidate.source}
-  URL: ${candidate.url}
-  Content: "${postBody}"
-
-  DISQUALIFY (Set "isQualifiedLead": false, "leadScore": 1) IF ANY APPLY:
-  1. FREELANCER / SELLER AD: A developer advertising their own services ("[For Hire]") or promoting a template/tool they built.
-  2. TRIVIAL HOMEWORK / BASIC QUESTION: A student or casual user asking a 1-second formula question with zero business context or willingness to pay.
-  3. SOLVED / OLD ANNOUNCEMENT: A changelog, solved update, or tutorial post rather than someone actively needing help or hiring.
-
-  QUALIFY (Set "isQualifiedLead": true, "leadScore": 7 to 10) IF ANY APPLY:
-  - Score 9-10 (DIRECT HIRING): A business owner, e-commerce seller (eBay/Shopify/Amazon), or manager explicitly looking to hire someone ("[Hiring]"), pay for a custom Google Sheet/dashboard, or fix a broken Apps Script / API sync.
-  - Score 7-8 (HIGH-PAIN BUSINESS BOTTLENECK): A business operator struggling with complex inventory tracking, CRM/sales pipelines, automated reporting, or broken IMPORTRANGE/Apps Script workflows where a custom consultation or template solves their bottleneck.
+  You are an assistant for a Google Sheets & Apps Script freelancer (${CONSULTATION_LINK}).
+  Read this post:
+  Platform: ${candidate.source}
+  Title/Body: "${candidate.text.slice(0, 800)}"
 
   Respond ONLY in valid JSON:
   {
-    "leadType": "DIRECT_HIRING" or "BUSINESS_BOTTLENECK" or "FREELANCER_AD" or "TRIVIAL_OR_IRRELEVANT",
-    "isQualifiedLead": true or false,
-    "leadScore": number between 1 and 10,
-    "language": "EN" or "FR" or "ES" or "DE",
-    "useCase": "Inventory & E-Commerce / Custom Apps Script / Dashboard & KPI / CRM & Operations",
-    "reason": "1 short sentence explaining why this is a high-value lead or why it was rejected",
-    "summaryAr": "ملخص واضح بالعربية لمشكلة العميل أو المشروع الذي يريد توظيف شخص له في جملة واحدة",
-    "reply": "Write a sharp, authoritative 2-sentence reply in the EXACT SAME LANGUAGE as the post (EN, FR, ES, or DE) briefly outlining the exact architectural fix for their spreadsheet/script problem and inviting them to book a setup or grab a ready-made system at ${CONSULTATION_LINK}"
+    "summaryAr": "ملخص قصير بالعربية لما يحتاجه صاحب المنشور في جملة واحدة",
+    "reply": "Write a helpful 2-sentence reply in the same language as the post offering to help solve their Google Sheets / Apps Script issue and mentioning ${CONSULTATION_LINK}"
   }`;
 
   const startIdx = callCounter % modelsList.length;
@@ -214,72 +141,137 @@ async function evaluateAndAlert(candidate, modelsList) {
             contents: [{ parts: [{ text: prompt }] }],
             generationConfig: {
               responseMimeType: 'application/json',
-              temperature: 0.1
+              temperature: 0.2
             }
           })
         },
-        18000
+        15000
       );
 
       if (data.candidates?.[0]?.content?.parts?.[0]?.text) {
         const rawText = data.candidates[0].content.parts[0].text
           .replace(/```json|```/g, '')
           .trim();
-        const ai = JSON.parse(rawText);
-
-        if (
-          ai.isQualifiedLead !== true ||
-          (ai.leadType !== 'DIRECT_HIRING' && ai.leadType !== 'BUSINESS_BOTTLENECK') ||
-          Number(ai.leadScore) < 7 ||
-          !ai.summaryAr
-        ) {
-          console.log(
-            `⏭️ AI Rejected (${modelName}) [${ai.leadType} | ${ai.leadScore}/10]: ${ai.reason || postBody.slice(0, 40)}`
-          );
-          return { status: 'PROCESSED', usedAi: true };
-        }
-
-        const langFlag = getLanguageFlag(ai.language);
-        const badge = ai.leadType === 'DIRECT_HIRING' ? '💰 توظيف مباشر' : '📊 مشروع محتمل';
-        const statsLine =
-          freshness.ageHours !== null
-            ? `⏱️ منذ ${freshness.ageHours} ساعة | 💬 ${freshness.comments} ردود فقط\n`
-            : '';
-
-        const msg =
-          `${badge} — Google Sheets (${langFlag} | ${ai.useCase}) [تقييم: ${ai.leadScore}/10]\n` +
-          `🌐 المنصة: ${candidate.source}\n` +
-          statsLine +
-          `📝 طلب العميل: ${ai.summaryAr}\n\n` +
-          `🔗 رابط المنشور:\n${candidate.url}\n\n` +
-          `💬 الرد المقترح:\n${ai.reply}`;
-
-        await sendTelegram(msg);
-        return { status: 'PROCESSED', usedAi: true };
+        return JSON.parse(rawText);
       } else if (data.error) {
-        console.log(`⚠️ Gemini (${modelName}) notice: ${data.error.message.slice(0, 80)}`);
+        if (/quota|billing/i.test(data.error.message || '')) {
+          quotaExhausted = true;
+          console.log('⚠️ Gemini quota hit — continuing to send leads directly without AI summary.');
+          return null;
+        }
       }
-    } catch (e) {
-      console.log(`⚠️ Gemini (${modelName}) retry: ${e.message}`);
+    } catch {
+      // Try next model silently
     }
   }
-
-  console.log(`⏸️ Deferred (AI busy): ${postBody.slice(0, 40)}...`);
-  return { status: 'DEFERRED', usedAi: true };
+  return null;
 }
 
-async function scanGoogleSheetsLeads(modelsList) {
-  console.log('🌐 Scanning Google Sheets / Apps Script Leads (7d Index, <=24h & <=5 Replies)...');
+async function processCandidate(candidate, modelsList) {
+  if (sentCount >= MAX_ALERTS_PER_RUN) return;
 
-  const queries = [
-    'reddit "google sheets" OR "apps script" "looking for someone" OR "hiring" OR "need help"',
-    'reddit "google sheets" automate OR inventory OR dashboard OR eBay OR Shopify -"[for hire]"',
-    'reddit "apps script" broken OR error OR automate business -"[for hire]"',
-    'reddit "smallbusiness" OR "ecommerce" "google sheets" tracker OR automate OR sync',
-    'reddit OR facebook "google sheets" automation OR custom OR workflow'
+  if (HARD_SPAM_REGEX.test(candidate.text)) {
+    console.log(`🛑 Skipped [For Hire] Ad: ${candidate.title.slice(0, 50)}`);
+    markAsSeen(candidate.id);
+    return;
+  }
+
+  const ai = await draftAiReply(candidate, modelsList);
+
+  const statsLine =
+    candidate.ageHours !== null
+      ? `⏱️ منذ ${candidate.ageHours} ساعة | 💬 ${candidate.comments} ردود\n`
+      : '';
+
+  let msg =
+    `📌 عميل محتمل — Google Sheets\n` +
+    `🌐 المصدر: ${candidate.source}\n` +
+    statsLine +
+    `📝 العنوان: ${candidate.title}\n`;
+
+  if (ai?.summaryAr) {
+    msg += `💡 الملخص: ${ai.summaryAr}\n`;
+  }
+
+  msg += `\n🔗 الرابط:\n${candidate.url}\n`;
+
+  if (ai?.reply) {
+    msg += `\n💬 الرد المقترح:\n${ai.reply}`;
+  }
+
+  const ok = await sendTelegram(msg);
+  if (ok) {
+    markAsSeen(candidate.id);
+  }
+  await sleep(AI_PACE_MS);
+}
+
+// 1. DIRECT REDDIT PULL (No Google Search delay)
+async function scanRedditDirect(modelsList) {
+  console.log('🔴 Pulling directly from Reddit...');
+
+  const feeds = [
+    { name: 'r/googlesheets', url: 'https://www.reddit.com/r/googlesheets/new.json?limit=12' },
+    { name: 'r/GoogleAppsScript', url: 'https://www.reddit.com/r/GoogleAppsScript/new.json?limit=12' },
+    { name: 'r/forhire', url: 'https://www.reddit.com/r/forhire/search.json?q=google+sheets+OR+apps+script+OR+spreadsheet&restrict_sr=1&sort=new&limit=10' },
+    { name: 'r/smallbusiness', url: 'https://www.reddit.com/r/smallbusiness/search.json?q=google+sheets+OR+spreadsheet&restrict_sr=1&sort=new&limit=8' },
+    { name: 'r/ecommerce', url: 'https://www.reddit.com/r/ecommerce/search.json?q=google+sheets+OR+spreadsheet&restrict_sr=1&sort=new&limit=8' }
   ];
 
-  for (const q of queries) {
+  for (const feed of feeds) {
+    if (sentCount >= MAX_ALERTS_PER_RUN) break;
+    try {
+      const data = await fetchWithTimeout(
+        feed.url,
+        { headers: { 'User-Agent': 'script:gosheets-radar:v2.0 (by /u/gosheets_radar)' } },
+        12000
+      );
+
+      const posts = data?.data?.children || [];
+      let newCount = 0;
+
+      for (const item of posts) {
+        if (sentCount >= MAX_ALERTS_PER_RUN) break;
+        const p = item.data;
+        if (!p || !p.permalink) continue;
+
+        const id = `reddit_${p.id}`;
+        if (seenIds.includes(id)) continue;
+
+        newCount++;
+        const ageHours = Math.max(0, Math.round((Date.now() / 1000 - p.created_utc) / 3600));
+        await processCandidate(
+          {
+            id,
+            source: `Reddit (${feed.name})`,
+            title: p.title || 'Untitled',
+            text: `${p.title || ''} — ${(p.selftext || '').slice(0, 600)}`,
+            url: `https://www.reddit.com${p.permalink}`,
+            ageHours,
+            comments: p.num_comments ?? 0
+          },
+          modelsList
+        );
+      }
+      console.log(`📡 Direct ${feed.name}: ${posts.length} fetched, ${newCount} new.`);
+    } catch (err) {
+      console.error(`⚠️ Reddit direct fetch failed (${feed.name}): ${err.message}`);
+    }
+  }
+}
+
+// 2. FACEBOOK PULL (Via Serper since Meta blocks direct scraping)
+async function scanFacebookViaSerper(modelsList) {
+  if (!SERPER_KEY || sentCount >= MAX_ALERTS_PER_RUN) return;
+  console.log('🔵 Scanning Facebook public posts via Serper...');
+
+  const fbQueries = [
+    'site:facebook.com "google sheets" (help OR hire OR automate OR custom OR dashboard)',
+    'site:facebook.com "apps script" OR "google sheets" (template OR inventory OR fix)'
+  ];
+
+  for (const q of fbQueries) {
+    if (sentCount >= MAX_ALERTS_PER_RUN) break;
     try {
       const data = await fetchWithTimeout(
         'https://google.serper.dev/search',
@@ -289,56 +281,48 @@ async function scanGoogleSheetsLeads(modelsList) {
             'X-API-KEY': SERPER_KEY,
             'Content-Type': 'application/json'
           },
-          body: JSON.stringify({
-            q: q,
-            tbs: 'qdr:w',
-            num: 10
-          })
+          body: JSON.stringify({ q, tbs: 'qdr:w', num: 10 })
         },
         15000
       );
 
-      if (data.message || data.error) {
-        console.error(`❌ Serper API Error (${q}):`, data.message || JSON.stringify(data.error));
-        continue;
-      }
-
       const results = data.organic || [];
       let newCount = 0;
-      let seenCount = 0;
 
       for (const item of results) {
-        const uniqueId = `sheets_${item.link}`;
-        if (seenIds.includes(uniqueId)) {
-          seenCount++;
-          continue;
-        }
+        if (sentCount >= MAX_ALERTS_PER_RUN) break;
+        const id = `fb_${item.link}`;
+        if (seenIds.includes(id)) continue;
+
         newCount++;
-        const res = await evaluateAndAlert(
+        await processCandidate(
           {
-            source: new URL(item.link).hostname.replace('www.', ''),
+            id,
+            source: 'Facebook',
+            title: item.title || 'Facebook Post',
             text: `${item.title} — ${item.snippet}`,
-            url: item.link
+            url: item.link,
+            ageHours: null,
+            comments: null
           },
           modelsList
         );
-        if (res.status === 'PROCESSED') markAsSeen(uniqueId);
-        if (res.usedAi) await sleep(4000);
       }
-      console.log(`📡 Serper [${q.slice(0, 32)}...]: ${results.length} found (${newCount} new, ${seenCount} seen).`);
+      console.log(`📡 Facebook Serper: ${results.length} found, ${newCount} new.`);
     } catch (err) {
-      console.error('❌ Scanner error:', err.message);
+      console.error('❌ Facebook Serper error:', err.message);
     }
   }
 }
 
 async function runRadar() {
-  console.log('🚀 Starting Google Sheets B2B Lead Acquisition Radar...');
+  console.log('🚀 Starting Inclusive Direct Reddit + Facebook Lead Radar...');
   const modelsList = await getAvailableGeminiModels();
 
-  await scanGoogleSheetsLeads(modelsList);
+  await scanRedditDirect(modelsList);
+  await scanFacebookViaSerper(modelsList);
 
-  console.log(`🏁 Scan cycle complete. Telegram leads sent this run: ${sentCount}. Exiting cleanly.`);
+  console.log(`🏁 Scan cycle complete. Total leads sent to Telegram: ${sentCount}.`);
   process.exit(0);
 }
 
