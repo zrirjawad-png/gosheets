@@ -33,21 +33,17 @@ async function fetchWithTimeout(url, options = {}, ms = 12000) {
   }
 }
 
-// 1. TARGET PLATFORMS (Reddit, Google Support, StackOverflow, Facebook, X)
 const ALLOWED_DOMAINS_REGEX =
   /(reddit\.com|support\.google\.com|stackoverflow\.com|facebook\.com|fb\.com|x\.com|twitter\.com)/i;
 
 const JUNK_URL_PATH_REGEX = /(\/search\?|\/tag\/|\/tags\/|\/directory\/)/i;
 
-// 2. GOOGLE SHEETS / APPS SCRIPT / AUTOMATION INTENT LOCK
 const SHEETS_ROOT_REGEX =
   /\b(google\s*sheets?|apps\s*script|spreadsheet|importrange|arrayformula|vlookup|xlookup|query\(|google\s*workspace|looker\s*studio)\b/i;
 
-// 3. BLOCKS FREELANCER SELF-PROMOS ("[For Hire]"), GENERIC TUTORIAL BLOGS & SPAM
 const HARD_SPAM_REGEX =
   /\[for hire\]|for hire:|i will build|i will automate|my portfolio|dm me for rates|check out my template|free template download|youtube\.com\/watch|udemy\.com|coursera\.org|fiverr\.com|upwork\.com\/freelancers|🚀|🔥|✅|📲/i;
 
-// 4. LIVE FRESHNESS FILTER (Skips Reddit threads older than 36h or with > 5 replies)
 async function checkRedditFreshness(url) {
   if (!/reddit\.com\/r\/[^/]+\/comments\//i.test(url)) {
     return { fresh: true, comments: null, ageHours: null, fullText: '' };
@@ -84,7 +80,7 @@ function detectLanguageFlag(langCode) {
   return map[langCode] || 'EN 🇬🇧';
 }
 
-// High-quota free-tier Lite models from your iptvpass project
+// Excludes "-preview" models to avoid high-demand aborts
 async function getAvailableGeminiModels() {
   try {
     const data = await fetchWithTimeout(
@@ -100,6 +96,7 @@ async function getAvailableGeminiModels() {
       .filter(
         (name) =>
           (name.includes('lite') || name.includes('3.8-flash')) &&
+          !name.includes('preview') &&
           !name.includes('2.5') &&
           !name.includes('2.0') &&
           !name.includes('1.5') &&
@@ -112,7 +109,7 @@ async function getAvailableGeminiModels() {
       allModels.length > 0
         ? allModels.slice(0, 4)
         : ['gemini-3.5-flash-lite', 'gemini-3.1-flash-lite'];
-    console.log(`🤖 Active AI Pool: ${selected.join(', ')}`);
+    console.log(`🤖 Active Stable AI Pool: ${selected.join(', ')}`);
     return selected;
   } catch {
     return ['gemini-3.5-flash-lite', 'gemini-3.1-flash-lite'];
@@ -162,7 +159,6 @@ async function evaluateAndAlert(candidate, modelsList) {
     return { status: 'PROCESSED', usedAi: false };
   }
 
-  // Filter out stale (>36h) or already-answered (>5 replies) Reddit threads before calling Gemini
   const freshness = await checkRedditFreshness(candidate.url);
   if (!freshness.fresh) {
     console.log(
@@ -181,7 +177,7 @@ async function evaluateAndAlert(candidate, modelsList) {
   Content: "${postBody}"
 
   DISQUALIFY (Set "isQualifiedLead": false, "leadScore": 1) IF ANY APPLY:
-  1. FREELANCER / SELLER AD: A developer advertising their own services ("[For Hire]") or promoting a template.
+  1. FREELANCER / SELLER AD: A developer advertising their own services ("[For Hire]") or promoting a template/tool they built.
   2. TRIVIAL HOMEWORK / BASIC QUESTION: A student or casual user asking a 1-second formula question with zero business context or willingness to pay.
   3. SOLVED / OLD ANNOUNCEMENT: A changelog, solved update, or tutorial post rather than someone actively needing help or hiring.
 
@@ -274,11 +270,11 @@ async function scanGoogleSheetsLeads(modelsList) {
   console.log('🌐 Scanning Fresh (Last 24h) Google Sheets / Apps Script Leads...');
 
   const queries = [
-    'reddit "google sheets" OR "apps script" hiring OR "looking for someone" OR freelancer',
-    'reddit "google sheets" automate OR inventory OR dashboard OR eBay OR Shopify help',
-    'reddit "apps script" broken OR error OR help OR automate business',
-    'reddit "smallbusiness" OR "ecommerce" "google sheets" template OR tracker OR automate',
-    'reddit OR facebook "google sheets" automation OR consultation OR custom'
+    'reddit "google sheets" OR "apps script" "looking for someone" OR "hiring" OR "need help"',
+    'reddit "google sheets" automate OR inventory OR dashboard OR eBay OR Shopify -"[for hire]"',
+    'reddit "apps script" broken OR error OR automate business -"[for hire]"',
+    'reddit "smallbusiness" OR "ecommerce" "google sheets" tracker OR automate OR sync',
+    'reddit OR facebook "google sheets" automation OR custom OR workflow'
   ];
 
   for (const q of queries) {
