@@ -33,18 +33,21 @@ async function fetchWithTimeout(url, options = {}, ms = 12000) {
   }
 }
 
+// 1. TARGET PLATFORMS (Reddit, Google Support, StackOverflow, Facebook, X)
 const ALLOWED_DOMAINS_REGEX =
   /(reddit\.com|support\.google\.com|stackoverflow\.com|facebook\.com|fb\.com|x\.com|twitter\.com)/i;
 
 const JUNK_URL_PATH_REGEX = /(\/search\?|\/tag\/|\/tags\/|\/directory\/)/i;
 
+// 2. GOOGLE SHEETS / APPS SCRIPT / AUTOMATION INTENT LOCK
 const SHEETS_ROOT_REGEX =
   /\b(google\s*sheets?|apps\s*script|spreadsheet|importrange|arrayformula|vlookup|xlookup|query\(|google\s*workspace|looker\s*studio)\b/i;
 
+// 3. BLOCKS FREELANCER SELF-PROMOS ("[For Hire]"), GENERIC TUTORIAL BLOGS & SPAM
 const HARD_SPAM_REGEX =
   /\[for hire\]|for hire:|i will build|i will automate|my portfolio|dm me for rates|check out my template|free template download|youtube\.com\/watch|udemy\.com|coursera\.org|fiverr\.com|upwork\.com\/freelancers|🚀|🔥|✅|📲/i;
 
-// Checks Reddit post live age (< 36h) and reply count (<= 5 replies) so you never get stale/answered threads
+// 4. LIVE FRESHNESS FILTER (Skips Reddit threads older than 36h or with > 5 replies)
 async function checkRedditFreshness(url) {
   if (!/reddit\.com\/r\/[^/]+\/comments\//i.test(url)) {
     return { fresh: true, comments: null, ageHours: null, fullText: '' };
@@ -81,6 +84,7 @@ function detectLanguageFlag(langCode) {
   return map[langCode] || 'EN 🇬🇧';
 }
 
+// High-quota free-tier Lite models from your iptvpass project
 async function getAvailableGeminiModels() {
   try {
     const data = await fetchWithTimeout(
@@ -289,7 +293,7 @@ async function scanGoogleSheetsLeads(modelsList) {
           },
           body: JSON.stringify({
             q: q,
-            tbs: 'qdr:d', // Past 24 hours only
+            tbs: 'qdr:d',
             num: 10
           })
         },
