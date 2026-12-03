@@ -1,6 +1,3 @@
-
-
-
 import 'dotenv/config';
 import fs from 'fs';
 
@@ -25,7 +22,7 @@ function markAsSeen(id) {
 
 const sleep = (ms) => new Promise((res) => setTimeout(res, ms));
 
-async function fetchWithTimeout(url, options = {}, ms = 12000) {
+async function fetchWithTimeout(url, options = {}, ms = 18000) {
   const controller = new AbortController();
   const timer = setTimeout(() => controller.abort(), ms);
   try {
@@ -56,7 +53,7 @@ async function checkRedditFreshness(url) {
     const data = await fetchWithTimeout(
       cleanUrl,
       { headers: { 'User-Agent': 'Mozilla/5.0 (compatible; LeadRadar/1.0)' } },
-      8000
+      10000
     );
     const post = data?.[0]?.data?.children?.[0]?.data;
     if (!post) return { fresh: true, comments: null, ageHours: null, fullText: '' };
@@ -83,13 +80,12 @@ function detectLanguageFlag(langCode) {
   return map[langCode] || 'EN 🇬🇧';
 }
 
-// Excludes "-preview" models to avoid high-demand aborts
 async function getAvailableGeminiModels() {
   try {
     const data = await fetchWithTimeout(
       `https://generativelanguage.googleapis.com/v1beta/models?key=${GEMINI_KEY}`,
       {},
-      10000
+      12000
     );
     if (data.error) return ['gemini-3.5-flash-lite', 'gemini-3.1-flash-lite'];
 
@@ -120,6 +116,7 @@ async function getAvailableGeminiModels() {
 }
 
 let callCounter = 0;
+let sentCount = 0;
 
 async function sendTelegram(text) {
   try {
@@ -134,12 +131,13 @@ async function sendTelegram(text) {
           disable_web_page_preview: false
         })
       },
-      10000
+      12000
     );
     if (!data.ok) {
       console.error('❌ Telegram Error:', data.description);
     } else {
-      console.log('✅ Fresh Qualified Google Sheets Lead sent to Telegram!');
+      sentCount++;
+      console.log(`✅ Fresh Qualified Google Sheets Lead #${sentCount} sent to Telegram!`);
     }
   } catch (err) {
     console.error('❌ Telegram Timeout/Error:', err.message);
@@ -219,7 +217,7 @@ async function evaluateAndAlert(candidate, modelsList) {
             }
           })
         },
-        12000
+        18000
       );
 
       if (data.candidates?.[0]?.content?.parts?.[0]?.text) {
@@ -296,7 +294,7 @@ async function scanGoogleSheetsLeads(modelsList) {
             num: 10
           })
         },
-        12000
+        15000
       );
 
       if (data.message || data.error) {
@@ -324,7 +322,7 @@ async function scanGoogleSheetsLeads(modelsList) {
           modelsList
         );
         if (res.status === 'PROCESSED') markAsSeen(uniqueId);
-        if (res.usedAi) await sleep(2000);
+        if (res.usedAi) await sleep(4000);
       }
       console.log(`📡 Serper [${q.slice(0, 32)}...]: ${results.length} found (${newCount} new, ${seenCount} seen).`);
     } catch (err) {
@@ -339,7 +337,7 @@ async function runRadar() {
 
   await scanGoogleSheetsLeads(modelsList);
 
-  console.log('🏁 Scan cycle complete. Exiting cleanly.');
+  console.log(`🏁 Scan cycle complete. Telegram leads sent this run: ${sentCount}. Exiting cleanly.`);
   process.exit(0);
 }
 
