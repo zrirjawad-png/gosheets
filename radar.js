@@ -44,6 +44,7 @@ const SHEETS_ROOT_REGEX =
 const HARD_SPAM_REGEX =
   /\[for hire\]|for hire:|i will build|i will automate|my portfolio|dm me for rates|check out my template|free template download|youtube\.com\/watch|udemy\.com|coursera\.org|fiverr\.com|upwork\.com\/freelancers|🚀|🔥|✅|📲/i;
 
+// Skips Reddit threads older than 24h or with > 5 replies even when searching a 7-day index window
 async function checkRedditFreshness(url) {
   if (!/reddit\.com\/r\/[^/]+\/comments\//i.test(url)) {
     return { fresh: true, comments: null, ageHours: null, fullText: '' };
@@ -61,7 +62,7 @@ async function checkRedditFreshness(url) {
     const ageHours = Math.round((Date.now() / 1000 - post.created_utc) / 3600);
     const comments = post.num_comments ?? 0;
 
-    if (ageHours > 36 || comments > 5) {
+    if (ageHours > 24 || comments > 5) {
       return { fresh: false, comments, ageHours, fullText: '' };
     }
     return {
@@ -268,7 +269,7 @@ async function evaluateAndAlert(candidate, modelsList) {
 }
 
 async function scanGoogleSheetsLeads(modelsList) {
-  console.log('🌐 Scanning Fresh (Last 24h) Google Sheets / Apps Script Leads...');
+  console.log('🌐 Scanning Google Sheets / Apps Script Leads (7d Index, <=24h & <=5 Replies)...');
 
   const queries = [
     'reddit "google sheets" OR "apps script" "looking for someone" OR "hiring" OR "need help"',
@@ -290,7 +291,7 @@ async function scanGoogleSheetsLeads(modelsList) {
           },
           body: JSON.stringify({
             q: q,
-            tbs: 'qdr:d',
+            tbs: 'qdr:w',
             num: 10
           })
         },
