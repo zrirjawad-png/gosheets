@@ -5,11 +5,10 @@ const GEMINI_KEY = (process.env.GEMINI_API_KEY || '').trim();
 const TELEGRAM_TOKEN = (process.env.TELEGRAM_BOT_TOKEN || '').trim();
 const TELEGRAM_CHAT = (process.env.TELEGRAM_CHAT_ID || '').trim();
 const SERPER_KEY = (process.env.SERPER_API_KEY || '').trim();
-const CONSULTATION_LINK = (process.env.BOOKING_LINK || 'https://your-sheets-site.com').trim();
+const CONSULTATION_LINK = (process.env.BOOKING_LINK || 'https://your-site.com').trim();
 
-// Prevents flooding your phone on the very first run; adjust up/down anytime
-const MAX_ALERTS_PER_RUN = 15;
-const AI_PACE_MS = 4000;
+const MAX_ALERTS_PER_RUN = 10;
+const PACE_MS = 3000;
 
 const MEMORY_FILE = './seen.json';
 let seenIds = fs.existsSync(MEMORY_FILE)
@@ -38,10 +37,17 @@ async function fetchWithTimeout(url, options = {}, ms = 15000) {
   }
 }
 
-// Only blocks obvious freelancer self-promotion ads
-const HARD_SPAM_REGEX = /\[for hire\]|for hire:|i will build your|dm me for rates|fiverr\.com/i;
+const TOPIC_REGEX =
+  /\b(telegram\s*bot|discord\s*bot|web\s*scrap(e|er|ing)|scraper|monitor(ing)?\s*(bot|script|tool)|alert\s*bot|auto(mate|mation)\s*(script|bot|pipeline)|cron|webhook)\b/i;
+
+const BUYER_INTENT_REGEX =
+  /(looking\s*for|need\s*(a|someone)|\[hiring\]|\bhiring\b|willing\s*to\s*pay|pay\s*someone|budget|(\$|€|£)\s?\d+|anyone\s*built|how\s*can\s*i\s*(scrape|monitor|automate))/i;
+
+const SELLER_SPAM_REGEX =
+  /\[for\s*hire\]|\[offer\]|for\s*hire:|i\s*will\s*(build|scrape|create|automate)|dm\s*me\s*for|my\s*portfolio|fiverr\.com|upwork\.com\/freelancers/i;
 
 async function getAvailableGeminiModels() {
+  if (!GEMINI_KEY) return [];
   try {
     const data = await fetchWithTimeout(
       `https://generativelanguage.googleapis.com/v1beta/models?key=${GEMINI_KEY}`,
@@ -65,12 +71,9 @@ async function getAvailableGeminiModels() {
           !name.includes('image')
       );
 
-    const selected =
-      allModels.length > 0
-        ? allModels.slice(0, 4)
-        : ['gemini-3.5-flash-lite', 'gemini-3.1-flash-lite'];
-    console.log(`🤖 Active AI Pool: ${selected.join(', ')}`);
-    return selected;
+    return allModels.length > 0
+      ? allModels.slice(0, 4)
+      : ['gemini-3.5-flash-lite', 'gemini-3.1-flash-lite'];
   } catch {
     return ['gemini-3.5-flash-lite', 'gemini-3.1-flash-lite'];
   }
@@ -98,32 +101,28 @@ async function sendTelegram(text) {
     if (!data.ok) {
       console.error('❌ Telegram Error:', data.description);
       return false;
-    } else {
-      sentCount++;
-      console.log(`✅ Lead #${sentCount} sent to Telegram!`);
-      return true;
     }
+    sentCount++;
+    console.log(`✅ Bot/Pipeline Lead #${sentCount} sent to Telegram!`);
+    return true;
   } catch (err) {
-    console.error('❌ Telegram Timeout/Error:', err.message);
+    console.error('❌ Telegram Error:', err.message);
     return false;
   }
 }
 
-// Optional AI helper: writes a quick Arabic summary + reply.
-// If Gemini is busy or out of quota, returns null so the lead STILL gets sent!
 async function draftAiReply(candidate, modelsList) {
-  if (quotaExhausted || !GEMINI_KEY) return null;
+  if (quotaExhausted || !GEMINI_KEY || modelsList.length === 0) return null;
 
   const prompt = `
-  You are an assistant for a Google Sheets & Apps Script freelancer (${CONSULTATION_LINK}).
+  You are an assistant for a developer building custom scrapers, bots, and automation pipelines (${CONSULTATION_LINK}).
   Read this post:
-  Platform: ${candidate.source}
   Title/Body: "${candidate.text.slice(0, 800)}"
 
   Respond ONLY in valid JSON:
   {
-    "summaryAr": "ملخص قصير بالعربية لما يحتاجه صاحب المنشور في جملة واحدة",
-    "reply": "Write a helpful 2-sentence reply in the same language as the post offering to help solve their Google Sheets / Apps Script issue and mentioning ${CONSULTATION_LINK}"
+    "summaryAr": "ملخص قصير بالعربية للبوت أو الأتمتة المطلوبة في جملة واحدة",
+    "reply": "Write a concise, practical 2-sentence reply in the same language as the post explaining how you can build and run that bot/scraper/pipeline and linking ${CONSULTATION_LINK}"
   }`;
 
   const startIdx = callCounter % modelsList.length;
@@ -139,29 +138,21 @@ async function draftAiReply(candidate, modelsList) {
           headers: { 'Content-Type': 'application/json' },
           body: JSON.stringify({
             contents: [{ parts: [{ text: prompt }] }],
-            generationConfig: {
-              responseMimeType: 'application/json',
-              temperature: 0.2
-            }
+            generationConfig: { responseMimeType: 'application/json', temperature: 0.2 }
           })
         },
-        15000
+        12000
       );
 
       if (data.candidates?.[0]?.content?.parts?.[0]?.text) {
-        const rawText = data.candidates[0].content.parts[0].text
-          .replace(/```json|```/g, '')
-          .trim();
+        const rawText = data.candidates[0].content.parts[0].text.replace(/```json|```/g, '').trim();
         return JSON.parse(rawText);
-      } else if (data.error) {
-        if (/quota|billing/i.test(data.error.message || '')) {
-          quotaExhausted = true;
-          console.log('⚠️ Gemini quota hit — continuing to send leads directly without AI summary.');
-          return null;
-        }
+      } else if (data.error && /quota|billing/i.test(data.error.message || '')) {
+        quotaExhausted = true;
+        return null;
       }
     } catch {
-      // Try next model silently
+      // try next model
     }
   }
   return null;
@@ -170,8 +161,12 @@ async function draftAiReply(candidate, modelsList) {
 async function processCandidate(candidate, modelsList) {
   if (sentCount >= MAX_ALERTS_PER_RUN) return;
 
-  if (HARD_SPAM_REGEX.test(candidate.text)) {
-    console.log(`🛑 Skipped [For Hire] Ad: ${candidate.title.slice(0, 50)}`);
+  if (SELLER_SPAM_REGEX.test(candidate.text)) {
+    markAsSeen(candidate.id);
+    return;
+  }
+
+  if (!TOPIC_REGEX.test(candidate.text) || !BUYER_INTENT_REGEX.test(candidate.text)) {
     markAsSeen(candidate.id);
     return;
   }
@@ -184,7 +179,7 @@ async function processCandidate(candidate, modelsList) {
       : '';
 
   let msg =
-    `📌 عميل محتمل — Google Sheets\n` +
+    `🤖 فرصة بوت / أتمتة — متابعة فورية\n` +
     `🌐 المصدر: ${candidate.source}\n` +
     statsLine +
     `📝 العنوان: ${candidate.title}\n`;
@@ -200,22 +195,30 @@ async function processCandidate(candidate, modelsList) {
   }
 
   const ok = await sendTelegram(msg);
-  if (ok) {
-    markAsSeen(candidate.id);
-  }
-  await sleep(AI_PACE_MS);
+  if (ok) markAsSeen(candidate.id);
+  await sleep(PACE_MS);
 }
 
-// 1. DIRECT REDDIT PULL (No Google Search delay)
 async function scanRedditDirect(modelsList) {
-  console.log('🔴 Pulling directly from Reddit...');
+  console.log('🔴 Scanning Reddit directly for custom bot/scraper/automation leads...');
 
   const feeds = [
-    { name: 'r/googlesheets', url: 'https://www.reddit.com/r/googlesheets/new.json?limit=12' },
-    { name: 'r/GoogleAppsScript', url: 'https://www.reddit.com/r/GoogleAppsScript/new.json?limit=12' },
-    { name: 'r/forhire', url: 'https://www.reddit.com/r/forhire/search.json?q=google+sheets+OR+apps+script+OR+spreadsheet&restrict_sr=1&sort=new&limit=10' },
-    { name: 'r/smallbusiness', url: 'https://www.reddit.com/r/smallbusiness/search.json?q=google+sheets+OR+spreadsheet&restrict_sr=1&sort=new&limit=8' },
-    { name: 'r/ecommerce', url: 'https://www.reddit.com/r/ecommerce/search.json?q=google+sheets+OR+spreadsheet&restrict_sr=1&sort=new&limit=8' }
+    {
+      name: 'r/webscraping',
+      url: 'https://www.reddit.com/r/webscraping/new.json?limit=15'
+    },
+    {
+      name: 'r/TelegramBots',
+      url: 'https://www.reddit.com/r/TelegramBots/new.json?limit=15'
+    },
+    {
+      name: 'r/forhire',
+      url: 'https://www.reddit.com/r/forhire/search.json?q=hiring+(bot+OR+scraper+OR+scrape+OR+automation+OR+telegram)&restrict_sr=1&sort=new&t=week&limit=15'
+    },
+    {
+      name: 'Global Reddit Bots & Scrapers',
+      url: 'https://www.reddit.com/search.json?q=(%22telegram+bot%22+OR+%22web+scraper%22+OR+%22scrape+data%22+OR+%22alert+bot%22)+(%22looking+for%22+OR+%22need+someone%22+OR+%22willing+to+pay%22+OR+%22hiring%22)&sort=new&t=week&limit=20'
+    }
   ];
 
   for (const feed of feeds) {
@@ -223,78 +226,71 @@ async function scanRedditDirect(modelsList) {
     try {
       const data = await fetchWithTimeout(
         feed.url,
-        { headers: { 'User-Agent': 'script:gosheets-radar:v2.0 (by /u/gosheets_radar)' } },
+        { headers: { 'User-Agent': 'script:bot-pipeline-radar:v1.0 (by /u/bot_radar)' } },
         12000
       );
 
       const posts = data?.data?.children || [];
-      let newCount = 0;
+      let matched = 0;
 
       for (const item of posts) {
         if (sentCount >= MAX_ALERTS_PER_RUN) break;
         const p = item.data;
         if (!p || !p.permalink) continue;
 
-        const id = `reddit_${p.id}`;
+        const id = `bot_reddit_${p.id}`;
         if (seenIds.includes(id)) continue;
 
-        newCount++;
         const ageHours = Math.max(0, Math.round((Date.now() / 1000 - p.created_utc) / 3600));
+        const before = sentCount;
+
         await processCandidate(
           {
             id,
             source: `Reddit (${feed.name})`,
             title: p.title || 'Untitled',
-            text: `${p.title || ''} — ${(p.selftext || '').slice(0, 600)}`,
+            text: `${p.title || ''} — ${(p.selftext || '').slice(0, 800)}`,
             url: `https://www.reddit.com${p.permalink}`,
             ageHours,
             comments: p.num_comments ?? 0
           },
           modelsList
         );
+        if (sentCount > before) matched++;
       }
-      console.log(`📡 Direct ${feed.name}: ${posts.length} fetched, ${newCount} new.`);
+      console.log(`📡 ${feed.name}: ${posts.length} scanned, ${matched} leads sent.`);
     } catch (err) {
-      console.error(`⚠️ Reddit direct fetch failed (${feed.name}): ${err.message}`);
+      console.error(`⚠️ Reddit fetch failed (${feed.name}): ${err.message}`);
     }
   }
 }
 
-// 2. FACEBOOK PULL (Via Serper since Meta blocks direct scraping)
 async function scanFacebookViaSerper(modelsList) {
   if (!SERPER_KEY || sentCount >= MAX_ALERTS_PER_RUN) return;
-  console.log('🔵 Scanning Facebook public posts via Serper...');
+  console.log('🔵 Scanning Facebook via Serper for bot/automation requests...');
 
   const fbQueries = [
-    'site:facebook.com "google sheets" (help OR hire OR automate OR custom OR dashboard)',
-    'site:facebook.com "apps script" OR "google sheets" (template OR inventory OR fix)'
+    'site:facebook.com ("telegram bot" OR "web scraper" OR "automate" OR "bot") ("looking for" OR "need someone" OR "hiring" OR "budget")'
   ];
 
   for (const q of fbQueries) {
-    if (sentCount >= MAX_ALERTS_PER_RUN) break;
     try {
       const data = await fetchWithTimeout(
         'https://google.serper.dev/search',
         {
           method: 'POST',
-          headers: {
-            'X-API-KEY': SERPER_KEY,
-            'Content-Type': 'application/json'
-          },
+          headers: { 'X-API-KEY': SERPER_KEY, 'Content-Type': 'application/json' },
           body: JSON.stringify({ q, tbs: 'qdr:w', num: 10 })
         },
         15000
       );
 
       const results = data.organic || [];
-      let newCount = 0;
-
       for (const item of results) {
         if (sentCount >= MAX_ALERTS_PER_RUN) break;
-        const id = `fb_${item.link}`;
+        const id = `bot_fb_${item.link}`;
         if (seenIds.includes(id)) continue;
 
-        newCount++;
         await processCandidate(
           {
             id,
@@ -308,7 +304,6 @@ async function scanFacebookViaSerper(modelsList) {
           modelsList
         );
       }
-      console.log(`📡 Facebook Serper: ${results.length} found, ${newCount} new.`);
     } catch (err) {
       console.error('❌ Facebook Serper error:', err.message);
     }
@@ -316,13 +311,13 @@ async function scanFacebookViaSerper(modelsList) {
 }
 
 async function runRadar() {
-  console.log('🚀 Starting Inclusive Direct Reddit + Facebook Lead Radar...');
+  console.log('🚀 Starting Custom Bot & Automation Pipeline Lead Radar...');
   const modelsList = await getAvailableGeminiModels();
 
   await scanRedditDirect(modelsList);
   await scanFacebookViaSerper(modelsList);
 
-  console.log(`🏁 Scan cycle complete. Total leads sent to Telegram: ${sentCount}.`);
+  console.log(`🏁 Scan complete. Leads sent: ${sentCount}.`);
   process.exit(0);
 }
 
