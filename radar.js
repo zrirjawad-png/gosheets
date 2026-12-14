@@ -38,10 +38,10 @@ async function fetchWithTimeout(url, options = {}, ms = 15000) {
 }
 
 const TOPIC_REGEX =
-  /\b(telegram\s*bot|discord\s*bot|web\s*scrap(e|er|ing)|scraper|monitor(ing)?\s*(bot|script|tool)|alert\s*bot|auto(mate|mation)\s*(script|bot|pipeline)|cron|webhook)\b/i;
+  /\b(telegram\s*bot|discord\s*bot|web\s*scrap(e|er|ing)|scraper|monitor(ing)?\s*(bot|script|tool|page|site)|alert\s*bot|auto(mate|mation)|cron|webhook|api\s*bot)\b/i;
 
 const BUYER_INTENT_REGEX =
-  /(looking\s*for|need\s*(a|someone)|\[hiring\]|\bhiring\b|willing\s*to\s*pay|pay\s*someone|budget|(\$|€|£)\s?\d+|anyone\s*built|how\s*can\s*i\s*(scrape|monitor|automate))/i;
+  /(looking\s*for|need\s*(a|someone|help)|\[hiring\]|\bhiring\b|willing\s*to\s*pay|pay\s*someone|budget|(\$|€|£)\s?\d+|anyone\s*(built|know|recommend)|how\s*(can\s*i|to)\s*(scrape|monitor|automate|build)|tool\s*for|service\s*for)/i;
 
 const SELLER_SPAM_REGEX =
   /\[for\s*hire\]|\[offer\]|for\s*hire:|i\s*will\s*(build|scrape|create|automate)|dm\s*me\s*for|my\s*portfolio|fiverr\.com|upwork\.com\/freelancers/i;
@@ -166,22 +166,22 @@ async function processCandidate(candidate, modelsList) {
     return;
   }
 
-  if (!TOPIC_REGEX.test(candidate.text) || !BUYER_INTENT_REGEX.test(candidate.text)) {
+  if (!TOPIC_REGEX.test(candidate.text)) {
+    markAsSeen(candidate.id);
+    return;
+  }
+
+  if (!BUYER_INTENT_REGEX.test(candidate.text)) {
+    console.log(`ℹ️ Topic match without buyer phrase: ${candidate.title.slice(0, 60)}`);
     markAsSeen(candidate.id);
     return;
   }
 
   const ai = await draftAiReply(candidate, modelsList);
 
-  const statsLine =
-    candidate.ageHours !== null
-      ? `⏱️ منذ ${candidate.ageHours} ساعة | 💬 ${candidate.comments} ردود\n`
-      : '';
-
   let msg =
     `🤖 فرصة بوت / أتمتة — متابعة فورية\n` +
     `🌐 المصدر: ${candidate.source}\n` +
-    statsLine +
     `📝 العنوان: ${candidate.title}\n`;
 
   if (ai?.summaryAr) {
@@ -199,113 +199,64 @@ async function processCandidate(candidate, modelsList) {
   await sleep(PACE_MS);
 }
 
-async function scanRedditDirect(modelsList) {
-  console.log('🔴 Scanning Reddit directly for custom bot/scraper/automation leads...');
-
-  const feeds = [
-    {
-      name: 'r/webscraping',
-      url: 'https://www.reddit.com/r/webscraping/new.json?limit=15'
-    },
-    {
-      name: 'r/TelegramBots',
-      url: 'https://www.reddit.com/r/TelegramBots/new.json?limit=15'
-    },
-    {
-      name: 'r/forhire',
-      url: 'https://www.reddit.com/r/forhire/search.json?q=hiring+(bot+OR+scraper+OR+scrape+OR+automation+OR+telegram)&restrict_sr=1&sort=new&t=week&limit=15'
-    },
-    {
-      name: 'Global Reddit Bots & Scrapers',
-      url: 'https://www.reddit.com/search.json?q=(%22telegram+bot%22+OR+%22web+scraper%22+OR+%22scrape+data%22+OR+%22alert+bot%22)+(%22looking+for%22+OR+%22need+someone%22+OR+%22willing+to+pay%22+OR+%22hiring%22)&sort=new&t=week&limit=20'
-    }
-  ];
-
-  for (const feed of feeds) {
-    if (sentCount >= MAX_ALERTS_PER_RUN) break;
-    try {
-      const data = await fetchWithTimeout(
-        feed.url,
-        { headers: { 'User-Agent': 'script:bot-pipeline-radar:v1.0 (by /u/bot_radar)' } },
-        12000
-      );
-
-      const posts = data?.data?.children || [];
-      let matched = 0;
-
-      for (const item of posts) {
-        if (sentCount >= MAX_ALERTS_PER_RUN) break;
-        const p = item.data;
-        if (!p || !p.permalink) continue;
-
-        const id = `bot_reddit_${p.id}`;
-        if (seenIds.includes(id)) continue;
-
-        const ageHours = Math.max(0, Math.round((Date.now() / 1000 - p.created_utc) / 3600));
-        const before = sentCount;
-
-        await processCandidate(
-          {
-            id,
-            source: `Reddit (${feed.name})`,
-            title: p.title || 'Untitled',
-            text: `${p.title || ''} — ${(p.selftext || '').slice(0, 800)}`,
-            url: `https://www.reddit.com${p.permalink}`,
-            ageHours,
-            comments: p.num_comments ?? 0
-          },
-          modelsList
-        );
-        if (sentCount > before) matched++;
-      }
-      console.log(`📡 ${feed.name}: ${posts.length} scanned, ${matched} leads sent.`);
-    } catch (err) {
-      console.error(`⚠️ Reddit fetch failed (${feed.name}): ${err.message}`);
-    }
+async function scanViaSerper(modelsList) {
+  if (!SERPER_KEY) {
+    console.error('❌ Missing SERPER_API_KEY.');
+    return;
   }
-}
 
-async function scanFacebookViaSerper(modelsList) {
-  if (!SERPER_KEY || sentCount >= MAX_ALERTS_PER_RUN) return;
-  console.log('🔵 Scanning Facebook via Serper for bot/automation requests...');
+  console.log('🔎 Scanning Reddit & Facebook via Serper (bypasses Reddit 403 block)...');
 
-  const fbQueries = [
-    'site:facebook.com ("telegram bot" OR "web scraper" OR "automate" OR "bot") ("looking for" OR "need someone" OR "hiring" OR "budget")'
+  const queries = [
+    { label: 'Reddit r/webscraping', q: 'site:reddit.com/r/webscraping (scraper OR scrape OR bot OR need OR help OR hiring)' },
+    { label: 'Reddit r/TelegramBots', q: 'site:reddit.com/r/TelegramBots (bot OR alert OR webhook OR need OR help OR looking)' },
+    { label: 'Reddit r/forhire Bots/Scrapers', q: 'site:reddit.com/r/forhire (hiring OR need) (bot OR scraper OR scrape OR automation OR telegram)' },
+    { label: 'Global Reddit Bot/Scraper Buyers', q: 'site:reddit.com ("telegram bot" OR "discord bot" OR "web scraper" OR "monitor bot" OR "automation") ("looking for" OR "need someone" OR "hiring" OR "budget" OR "willing to pay")' },
+    { label: 'Facebook Bot/Automation', q: 'site:facebook.com ("telegram bot" OR "web scraper" OR "automate" OR "bot") ("looking for" OR "need someone" OR "hiring" OR "budget")' }
   ];
 
-  for (const q of fbQueries) {
+  for (const itemQuery of queries) {
+    if (sentCount >= MAX_ALERTS_PER_RUN) break;
     try {
       const data = await fetchWithTimeout(
         'https://google.serper.dev/search',
         {
           method: 'POST',
           headers: { 'X-API-KEY': SERPER_KEY, 'Content-Type': 'application/json' },
-          body: JSON.stringify({ q, tbs: 'qdr:w', num: 10 })
+          body: JSON.stringify({ q: itemQuery.q, tbs: 'qdr:w', num: 10 })
         },
         15000
       );
 
+      if (data.message || data.error) {
+        console.error(`❌ Serper error (${itemQuery.label}):`, data.message || JSON.stringify(data.error));
+        continue;
+      }
+
       const results = data.organic || [];
+      let newCount = 0;
+
       for (const item of results) {
         if (sentCount >= MAX_ALERTS_PER_RUN) break;
-        const id = `bot_fb_${item.link}`;
+        const id = `serper_${item.link}`;
         if (seenIds.includes(id)) continue;
 
+        newCount++;
+        const host = new URL(item.link).hostname.replace('www.', '');
         await processCandidate(
           {
             id,
-            source: 'Facebook',
-            title: item.title || 'Facebook Post',
-            text: `${item.title} — ${item.snippet}`,
-            url: item.link,
-            ageHours: null,
-            comments: null
+            source: host,
+            title: item.title || 'Post',
+            text: `${item.title || ''} — ${item.snippet || ''}`,
+            url: item.link
           },
           modelsList
         );
       }
+      console.log(`📡 ${itemQuery.label}: ${results.length} found, ${newCount} new.`);
     } catch (err) {
-      console.error('❌ Facebook Serper error:', err.message);
+      console.error(`❌ Serper fetch failed (${itemQuery.label}): ${err.message}`);
     }
   }
 }
@@ -314,8 +265,7 @@ async function runRadar() {
   console.log('🚀 Starting Custom Bot & Automation Pipeline Lead Radar...');
   const modelsList = await getAvailableGeminiModels();
 
-  await scanRedditDirect(modelsList);
-  await scanFacebookViaSerper(modelsList);
+  await scanViaSerper(modelsList);
 
   console.log(`🏁 Scan complete. Leads sent: ${sentCount}.`);
   process.exit(0);
