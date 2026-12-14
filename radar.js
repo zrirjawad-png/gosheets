@@ -5,10 +5,10 @@ const GEMINI_KEY = (process.env.GEMINI_API_KEY || '').trim();
 const TELEGRAM_TOKEN = (process.env.TELEGRAM_BOT_TOKEN || '').trim();
 const TELEGRAM_CHAT = (process.env.TELEGRAM_CHAT_ID || '').trim();
 const SERPER_KEY = (process.env.SERPER_API_KEY || '').trim();
-const CONSULTATION_LINK = (process.env.BOOKING_LINK || 'https://your-site.com').trim();
+const CATALOG_LINK = (process.env.BOOKING_LINK || 'https://your-wholesale-catalog.com').trim();
 
-const MAX_ALERTS_PER_RUN = 10;
-const PACE_MS = 3000;
+const MAX_ALERTS_PER_RUN = 15;
+const PACE_MS = 2500;
 
 const MEMORY_FILE = './seen.json';
 let seenIds = fs.existsSync(MEMORY_FILE)
@@ -37,14 +37,17 @@ async function fetchWithTimeout(url, options = {}, ms = 15000) {
   }
 }
 
-const TOPIC_REGEX =
-  /\b(telegram\s*bot|discord\s*bot|web\s*scrap(e|er|ing)|scraper|monitor(ing)?\s*(bot|script|tool|page|site)|alert\s*bot|auto(mate|mation)|cron|webhook|api\s*bot)\b/i;
+// 1. MOROCCAN ORIGIN + HANDMADE PRODUCT CATEGORIES (Broad coverage)
+const MOROCCAN_PRODUCT_REGEX =
+  /\b(morocc(o|an)|marrakech|fez|fes|agadir|essaouira|atlas|berber|amazigh|beni\s*ourain|boujad|azilal|boucherouite|kilim|zellige|tamegroute|babouche|sabrah|cactus\s*silk|thuya|argan|ghassoul|rhassoul|beldi|pouf|tagine|tajine|brass\s*lamp|lantern|woven\s*basket|straw\s*bag|handmade|handcrafted|artisan(al)?|artisanal\s*maroc|fait\s*main)\b/i;
 
-const BUYER_INTENT_REGEX =
-  /(looking\s*for|need\s*(a|someone|help)|\[hiring\]|\bhiring\b|willing\s*to\s*pay|pay\s*someone|budget|(\$|€|£)\s?\d+|anyone\s*(built|know|recommend)|how\s*(can\s*i|to)\s*(scrape|monitor|automate|build)|tool\s*for|service\s*for)/i;
+// 2. WHOLESALE, BULK & B2B SOURCING INTENT (EN + FR)
+const WHOLESALE_BUYER_REGEX =
+  /\b(wholesale|wholesaler|bulk|supplier(s)?|vendor(s)?|source|sourcing|manufacturer(s)?|exporter(s)?|distributor(s)?|private\s*label|white\s*label|dropship(ping)?|moq|minimum\s*order|import(ing)?\s*from\s*morocco|stock\s*for\s*my\s*(shop|store|boutique)|for\s*my\s*(shop|store|boutique)|looking\s*for\s*(a\s*)?(supplier|vendor|artisan|maker|manufacturer|wholesale)|recommend\s*(a\s*)?(supplier|vendor|wholesaler)|where\s*to\s*(buy|source)\s*(bulk|wholesale)|grossiste|fournisseur|en\s*gros|artisanat\s*marocain\s*gros)\b/i;
 
+// 3. BLOCKS OTHER EXPORTERS / WHOLESALERS ADVERTISING THEIR OWN CATALOG
 const SELLER_SPAM_REGEX =
-  /\[for\s*hire\]|\[offer\]|for\s*hire:|i\s*will\s*(build|scrape|create|automate)|dm\s*me\s*for|my\s*portfolio|fiverr\.com|upwork\.com\/freelancers/i;
+  /(we\s*are\s*(a\s*)?(wholesale|manufacturer|exporter|supplier)|dm\s*us\s*for\s*(catalog|catalogue|wholesale|prices)|whatsapp\s*\+212|contact\s*us\s*for\s*wholesale|our\s*catalog(ue)?|factory\s*direct\s*prices|alibaba\.com|made-in-china\.com|indiamart\.com)/i;
 
 async function getAvailableGeminiModels() {
   if (!GEMINI_KEY) return [];
@@ -103,7 +106,7 @@ async function sendTelegram(text) {
       return false;
     }
     sentCount++;
-    console.log(`✅ Bot/Pipeline Lead #${sentCount} sent to Telegram!`);
+    console.log(`✅ Wholesale Lead #${sentCount} sent to Telegram!`);
     return true;
   } catch (err) {
     console.error('❌ Telegram Error:', err.message);
@@ -115,14 +118,14 @@ async function draftAiReply(candidate, modelsList) {
   if (quotaExhausted || !GEMINI_KEY || modelsList.length === 0) return null;
 
   const prompt = `
-  You are an assistant for a developer building custom scrapers, bots, and automation pipelines (${CONSULTATION_LINK}).
+  You are an export & wholesale assistant for a Moroccan Handmade Products supplier (${CATALOG_LINK}).
   Read this post:
   Title/Body: "${candidate.text.slice(0, 800)}"
 
   Respond ONLY in valid JSON:
   {
-    "summaryAr": "ملخص قصير بالعربية للبوت أو الأتمتة المطلوبة في جملة واحدة",
-    "reply": "Write a concise, practical 2-sentence reply in the same language as the post explaining how you can build and run that bot/scraper/pipeline and linking ${CONSULTATION_LINK}"
+    "summaryAr": "ملخص قصير بالعربية للمنتج المغربي التقليدي والكمية أو الطلب في جملة واحدة",
+    "reply": "Write a warm, professional 2-sentence reply in the same language as the post (English or French) offering direct Moroccan artisan wholesale sourcing, low MOQ, and international shipping, with a link to ${CATALOG_LINK}"
   }`;
 
   const startIdx = callCounter % modelsList.length;
@@ -162,17 +165,12 @@ async function processCandidate(candidate, modelsList) {
   if (sentCount >= MAX_ALERTS_PER_RUN) return;
 
   if (SELLER_SPAM_REGEX.test(candidate.text)) {
+    console.log(`🛑 Blocked Exporter/Wholesaler Ad: ${candidate.title.slice(0, 55)}`);
     markAsSeen(candidate.id);
     return;
   }
 
-  if (!TOPIC_REGEX.test(candidate.text)) {
-    markAsSeen(candidate.id);
-    return;
-  }
-
-  if (!BUYER_INTENT_REGEX.test(candidate.text)) {
-    console.log(`ℹ️ Topic match without buyer phrase: ${candidate.title.slice(0, 60)}`);
+  if (!MOROCCAN_PRODUCT_REGEX.test(candidate.text) || !WHOLESALE_BUYER_REGEX.test(candidate.text)) {
     markAsSeen(candidate.id);
     return;
   }
@@ -180,7 +178,7 @@ async function processCandidate(candidate, modelsList) {
   const ai = await draftAiReply(candidate, modelsList);
 
   let msg =
-    `🤖 فرصة بوت / أتمتة — متابعة فورية\n` +
+    `🏺 فرصة بيع بالجملة — منتجات مغربية تقليدية\n` +
     `🌐 المصدر: ${candidate.source}\n` +
     `📝 العنوان: ${candidate.title}\n`;
 
@@ -199,20 +197,48 @@ async function processCandidate(candidate, modelsList) {
   await sleep(PACE_MS);
 }
 
-async function scanViaSerper(modelsList) {
+async function scanMoroccanWholesaleLeads(modelsList) {
   if (!SERPER_KEY) {
     console.error('❌ Missing SERPER_API_KEY.');
     return;
   }
 
-  console.log('🔎 Scanning Reddit & Facebook via Serper (bypasses Reddit 403 block)...');
+  console.log('🔎 Scanning Reddit, Facebook & Forums for Moroccan Handmade Wholesale Buyers...');
 
+  // 8 targeted queries covering every product category + EN/FR wholesale intent
   const queries = [
-    { label: 'Reddit r/webscraping', q: 'site:reddit.com/r/webscraping (scraper OR scrape OR bot OR need OR help OR hiring)' },
-    { label: 'Reddit r/TelegramBots', q: 'site:reddit.com/r/TelegramBots (bot OR alert OR webhook OR need OR help OR looking)' },
-    { label: 'Reddit r/forhire Bots/Scrapers', q: 'site:reddit.com/r/forhire (hiring OR need) (bot OR scraper OR scrape OR automation OR telegram)' },
-    { label: 'Global Reddit Bot/Scraper Buyers', q: 'site:reddit.com ("telegram bot" OR "discord bot" OR "web scraper" OR "monitor bot" OR "automation") ("looking for" OR "need someone" OR "hiring" OR "budget" OR "willing to pay")' },
-    { label: 'Facebook Bot/Automation', q: 'site:facebook.com ("telegram bot" OR "web scraper" OR "automate" OR "bot") ("looking for" OR "need someone" OR "hiring" OR "budget")' }
+    {
+      label: 'Reddit General Moroccan Wholesale',
+      q: 'site:reddit.com ("morocco" OR "moroccan") ("wholesale" OR "bulk" OR "supplier" OR "sourcing" OR "vendor" OR "manufacturer")'
+    },
+    {
+      label: 'Reddit Rugs & Textiles Wholesale',
+      q: 'site:reddit.com ("moroccan rug" OR "beni ourain" OR "boujad" OR "azilal" OR "kilim" OR "cactus silk" OR "sabrah" OR "berber rug") ("wholesale" OR "bulk" OR "supplier" OR "source" OR "vendor")'
+    },
+    {
+      label: 'Reddit Leather, Poufs & Babouche',
+      q: 'site:reddit.com ("moroccan pouf" OR "leather pouf" OR "babouche" OR "moroccan leather" OR "fez leather") ("wholesale" OR "bulk" OR "supplier" OR "source" OR "manufacturer")'
+    },
+    {
+      label: 'Reddit Ceramics, Zellige & Lamps',
+      q: 'site:reddit.com ("zellige" OR "tamegroute" OR "moroccan pottery" OR "moroccan ceramic" OR "tagine" OR "moroccan lamp" OR "brass lantern") ("wholesale" OR "bulk" OR "supplier" OR "source")'
+    },
+    {
+      label: 'Reddit Baskets, Decor & Argan/Cosmetics',
+      q: 'site:reddit.com ("moroccan basket" OR "straw bag" OR "thuya" OR "argan oil" OR "moroccan black soap" OR "ghassoul") ("wholesale" OR "bulk" OR "supplier" OR "private label" OR "source")'
+    },
+    {
+      label: 'Reddit Boutique/Etsy/Shopify Sourcing',
+      q: 'site:reddit.com ("for my shop" OR "for my boutique" OR "for my store" OR "etsy shop") ("morocco" OR "moroccan" OR "handmade" OR "artisan") ("supplier" OR "wholesale" OR "source")'
+    },
+    {
+      label: 'Facebook Moroccan Handmade Wholesale (EN)',
+      q: 'site:facebook.com ("moroccan" OR "morocco") ("handmade" OR "rugs" OR "pouf" OR "ceramics" OR "baskets" OR "argan") ("wholesale" OR "bulk" OR "supplier" OR "looking for")'
+    },
+    {
+      label: 'Reddit & Facebook Grossiste Artisanat Maroc (FR)',
+      q: '(site:reddit.com OR site:facebook.com) ("artisanat marocain" OR "tapis berbère" OR "pouf marocain" OR "babouche" OR "huile d\'argan") ("grossiste" OR "fournisseur" OR "en gros" OR "cherche")'
+    }
   ];
 
   for (const itemQuery of queries) {
@@ -223,7 +249,7 @@ async function scanViaSerper(modelsList) {
         {
           method: 'POST',
           headers: { 'X-API-KEY': SERPER_KEY, 'Content-Type': 'application/json' },
-          body: JSON.stringify({ q: itemQuery.q, tbs: 'qdr:w', num: 10 })
+          body: JSON.stringify({ q: itemQuery.q, tbs: 'qdr:m', num: 10 })
         },
         15000
       );
@@ -238,7 +264,7 @@ async function scanViaSerper(modelsList) {
 
       for (const item of results) {
         if (sentCount >= MAX_ALERTS_PER_RUN) break;
-        const id = `serper_${item.link}`;
+        const id = `morocco_ws_${item.link}`;
         if (seenIds.includes(id)) continue;
 
         newCount++;
@@ -262,12 +288,12 @@ async function scanViaSerper(modelsList) {
 }
 
 async function runRadar() {
-  console.log('🚀 Starting Custom Bot & Automation Pipeline Lead Radar...');
+  console.log('🚀 Starting Moroccan Handmade Wholesale Lead Radar...');
   const modelsList = await getAvailableGeminiModels();
 
-  await scanViaSerper(modelsList);
+  await scanMoroccanWholesaleLeads(modelsList);
 
-  console.log(`🏁 Scan complete. Leads sent: ${sentCount}.`);
+  console.log(`🏁 Scan complete. Wholesale leads sent: ${sentCount}.`);
   process.exit(0);
 }
 
