@@ -37,17 +37,21 @@ async function fetchWithTimeout(url, options = {}, ms = 15000) {
   }
 }
 
-// 1. MOROCCAN ORIGIN + HANDMADE PRODUCT CATEGORIES (Broad coverage)
+// 1. MOROCCAN HANDMADE / CRAFT PRODUCT CATEGORIES (EN + FR)
 const MOROCCAN_PRODUCT_REGEX =
-  /\b(morocc(o|an)|marrakech|fez|fes|agadir|essaouira|atlas|berber|amazigh|beni\s*ourain|boujad|azilal|boucherouite|kilim|zellige|tamegroute|babouche|sabrah|cactus\s*silk|thuya|argan|ghassoul|rhassoul|beldi|pouf|tagine|tajine|brass\s*lamp|lantern|woven\s*basket|straw\s*bag|handmade|handcrafted|artisan(al)?|artisanal\s*maroc|fait\s*main)\b/i;
+  /\b(moroccan\s+(rug|rugs|carpet|carpets|pouf|poufs|ceramics?|pottery|zellige|tagine|tajine|lantern|lanterns|lamp|lamps|basket|baskets|bag|bags|leather|babouche|sabrah|cactus\s*silk|thuya|argan|ghassoul|rhassoul|crafts?|handmade|artisans?)|beni\s*ourain|boujad|azilal|boucherouite|kilim|berber\s*rug|tamegroute|artisanat\s*marocain|tapis\s*berb[eè]re|pouf\s*marocain)\b/i;
 
-// 2. WHOLESALE, BULK & B2B SOURCING INTENT (EN + FR)
+// 2. EXPLICIT WHOLESALE, BULK & B2B SOURCING INTENT (EN + FR)
 const WHOLESALE_BUYER_REGEX =
-  /\b(wholesale|wholesaler|bulk|supplier(s)?|vendor(s)?|source|sourcing|manufacturer(s)?|exporter(s)?|distributor(s)?|private\s*label|white\s*label|dropship(ping)?|moq|minimum\s*order|import(ing)?\s*from\s*morocco|stock\s*for\s*my\s*(shop|store|boutique)|for\s*my\s*(shop|store|boutique)|looking\s*for\s*(a\s*)?(supplier|vendor|artisan|maker|manufacturer|wholesale)|recommend\s*(a\s*)?(supplier|vendor|wholesaler)|where\s*to\s*(buy|source)\s*(bulk|wholesale)|grossiste|fournisseur|en\s*gros|artisanat\s*marocain\s*gros)\b/i;
+  /\b(wholesale|wholesaler|bulk|supplier(s)?|vendor(s)?|sourcing|source\s+(for|a|moroccan)|manufacturer(s)?|exporter(s)?|distributor(s)?|private\s*label|white\s*label|moq|minimum\s*order|for\s*my\s*(shop|store|boutique)|grossiste|fournisseur|en\s*gros)\b/i;
 
 // 3. BLOCKS OTHER EXPORTERS / WHOLESALERS ADVERTISING THEIR OWN CATALOG
 const SELLER_SPAM_REGEX =
   /(we\s*are\s*(a\s*)?(wholesale|manufacturer|exporter|supplier)|dm\s*us\s*for\s*(catalog|catalogue|wholesale|prices)|whatsapp\s*\+212|contact\s*us\s*for\s*wholesale|our\s*catalog(ue)?|factory\s*direct\s*prices|alibaba\.com|made-in-china\.com|indiamart\.com)/i;
+
+// 4. BLOCKS OFF-TOPIC NOISE & FALSE-POSITIVE THREADS
+const NOISE_REGEX =
+  /\b(thrift|power\s*scal(e|ing)|usmc|azov|communique|cabinet|self-hosted|open-source|analytics)\b/i;
 
 async function getAvailableGeminiModels() {
   if (!GEMINI_KEY) return [];
@@ -164,8 +168,7 @@ async function draftAiReply(candidate, modelsList) {
 async function processCandidate(candidate, modelsList) {
   if (sentCount >= MAX_ALERTS_PER_RUN) return;
 
-  if (SELLER_SPAM_REGEX.test(candidate.text)) {
-    console.log(`🛑 Blocked Exporter/Wholesaler Ad: ${candidate.title.slice(0, 55)}`);
+  if (SELLER_SPAM_REGEX.test(candidate.text) || NOISE_REGEX.test(candidate.text)) {
     markAsSeen(candidate.id);
     return;
   }
@@ -205,7 +208,6 @@ async function scanMoroccanWholesaleLeads(modelsList) {
 
   console.log('🔎 Scanning Reddit, Facebook & Forums for Moroccan Handmade Wholesale Buyers...');
 
-  // 8 targeted queries covering every product category + EN/FR wholesale intent
   const queries = [
     {
       label: 'Reddit General Moroccan Wholesale',
